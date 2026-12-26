@@ -1,1 +1,0 @@
-# Kalika_technologies
