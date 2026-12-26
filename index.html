@@ -1,0 +1,158 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Virtual Mirror</title>
+<style>
+:root{--ivory:#fbf7ee;--ink:#2b2440;--teal:#14877f;--sun:#f5c451}
+*{box-sizing:border-box}[hidden]{display:none!important}
+body{margin:0;height:100dvh;background:var(--ivory);color:var(--ink);font:clamp(16px,1.4vw,26px) system-ui,sans-serif}
+button,select,input{font:inherit;min-height:2.8em;border-radius:12px;border:2px solid #ddd3ee;background:#fff;color:var(--ink);padding:0 .8em;max-width:100%}
+button{cursor:pointer}.go,[aria-pressed=true]{background:var(--teal);border-color:var(--teal);color:#fff}
+.center{height:100%;overflow:auto;display:flex;flex-direction:column;justify-content:safe center;align-items:center;gap:.8em;text-align:center;padding:1em;background:linear-gradient(160deg,#fde3dc,var(--ivory) 40%,#e4dcf7)}
+h1{margin:0}h2{font-size:1.1em;margin:1.2em 0 .5em}
+#room{display:grid;grid-template-columns:68% 32%;height:100%}
+#mirror{display:flex;flex-direction:column;min-height:0;padding:1em;gap:.6em}
+canvas,video{flex:1;min-height:0;width:100%;object-fit:contain;touch-action:none;border:8px solid var(--sun);border-radius:45% 45% 16px 16px/10% 10% 16px 16px;background:#eef3f6;padding:3% 0 0}
+aside{overflow-y:auto;background:#fff;padding:0 1em 2em}
+.row{display:flex;flex-wrap:wrap;gap:.5em;justify-content:center}
+.cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(7em,1fr));gap:.5em}
+.cards button{padding:.4em}.cards img{width:100%;aspect-ratio:3/4;object-fit:contain}
+aside input[type=range]{width:100%}.dot{width:2em;height:2em;border-radius:50%}
+@media(max-width:700px){#room{grid-template-columns:1fr;grid-template-rows:62% 38%}}
+</style>
+<section id="welcome" class="center">
+<h1>Welcome to your virtual mirror</h1><p>Discover your style. Try different outfits. Find your perfect look.<br>Your photo stays on this screen and is erased when your session ends.</p>
+<button class="go" id="start">Start my session</button><button id="toAdmin">Store admin</button>
+</section>
+<main id="room" hidden>
+<div id="mirror">
+<canvas id="view" width="900" height="1600"></canvas><video id="cam" autoplay playsinline muted hidden></video>
+<div id="note" role="status">Take or upload a full-length photo to begin.</div>
+<div class="row"><button class="go" id="shoot">Take a photo</button><button id="up">Upload photo</button><input type="file" id="file" accept="image/*" hidden>
+<button id="before">Show original</button><button id="reset">Reset appearance</button><button id="quit">End session</button></div>
+</div>
+<aside>
+<h2>Shop for</h2><div class="row" id="gender"><button data-g="female" aria-pressed="true">Female</button><button data-g="male">Male</button></div>
+<h2>Category</h2><select id="cat"></select>
+<h2>Choose a design</h2><div class="cards" id="list"></div>
+<div id="blouseBox" hidden><h2>Select your blouse</h2><div class="cards" id="blouses"></div></div>
+<div id="fit" hidden><h2>Adjust the fit</h2><p>Drag the garment on your photo to move it.</p>
+<label>Width<input type="range" id="w" min="5" max="100"></label><label>Length<input type="range" id="h" min="3" max="100"></label><button id="remove">Remove this item</button></div>
+<div id="tips" hidden><h2>Colours to pair with it</h2><div class="row" id="dots"></div></div>
+</aside>
+</main>
+<section id="admin" class="center" hidden>
+<h1>Store admin</h1><p id="msg" role="status"></p>
+<form id="login" class="row"><input id="pw" type="password" placeholder="Password" required><button class="go" id="enter">Sign in</button></form>
+<div id="dash" hidden>
+<form id="add" class="row"><input name="name" placeholder="Product name" required><select name="g"><option>female</option><option>male</option></select><select name="cat" id="cats"></select><input name="colour" placeholder="Colour"><input name="price" type="number" placeholder="Price (₹)">
+<input name="photo" type="file" accept="image/*" required><label><input type="checkbox" name="cut" checked> Remove white background</label><button class="go">Add product</button></form>
+<p id="count"></p><div id="rows"></div>
+<div class="row"><button id="save">Export catalogue</button><label>Import <input type="file" id="load" accept=".json"></label></div>
+</div>
+<button onclick="location.reload()">Close admin</button>
+</section>
+<script>
+const $=id=>document.getElementById(id),el=(t,text='')=>Object.assign(document.createElement(t),{textContent:text});
+let items=[],gender='female',photo,layers={},active,original=false,stream,last=Date.now(),drag,timer;
+const say=t=>$('note').textContent=t;
+const db=new Promise((ok,no)=>{const r=indexedDB.open('mirror');r.onupgradeneeded=()=>r.result.createObjectStore('kv');r.onsuccess=()=>ok(r.result);r.onerror=no});
+async function store(key,val){const s=(await db).transaction('kv',val===undefined?'readonly':'readwrite').objectStore('kv');return new Promise((ok,no)=>{const r=val===undefined?s.get(key):s.put(val,key);r.onsuccess=()=>ok(r.result);r.onerror=no})}
+const image=src=>new Promise((ok,no)=>{const i=new Image();i.onload=()=>ok(i);i.onerror=no;i.src=src});
+function canvasFrom(src,w,h,max){const k=Math.min(1,max/Math.max(w,h)),c=el('canvas');c.width=w*k;c.height=h*k;c.getContext('2d').drawImage(src,0,0,c.width,c.height);return c}
+const CATS=['Sarees','Designer sarees','Traditional sarees','Blouses','Designer blouses','Chudidars','Salwar suits','Kurtis','Tops','Jeans','Trousers','Dresses','Shirts','T-shirts','Pants','Formal wear','Casual wear','Panche / Dhoti','Panche with shirt','Kurta','Pyjama','Footwear'];
+const slot=c=>/foot/i.test(c)?'feet':/with shirt|saree|dress|chudidar|salwar/i.test(c)?'full':/jeans|trouser|pants|pyjama|dhoti/i.test(c)?'bottom':'top';
+const BOX={top:[.2,.45,.3],bottom:[.48,.36,.45],full:[.2,.55,.72],feet:[.9,.3,.08]}; // top edge, max width, max height
+
+function draw(){
+  const c=$('view'),x=c.getContext('2d');
+  if(!photo){x.clearRect(0,0,c.width,c.height);return}
+  c.width=photo.width;c.height=photo.height;x.drawImage(photo,0,0);
+  if(!original)for(const s of ['bottom','top','full','feet']){const l=layers[s];if(l)x.drawImage(l.img,(l.x-l.w/2)*c.width,l.y*c.height,l.w*c.width,l.h*c.height)}
+}
+function controls(){const l=layers[active];$('fit').hidden=!l;if(l){$('w').value=l.w*100;$('h').value=l.h*100}}
+async function wear(p){
+  if(!photo)return say('Add your photo first.');
+  const s=slot(p.cat),img=await image(p.img),[y,mw,mh]=BOX[s],k=Math.min(mw*photo.width/img.width,mh*photo.height/img.height);
+  if(s==='full'){delete layers.top;delete layers.bottom}
+  else if(s!=='feet'&&layers.full&&!/saree/i.test(layers.full.cat))delete layers.full;
+  layers[s]={img,cat:p.cat,x:.5,y,w:img.width*k/photo.width,h:img.height*k/photo.height};
+  active=s;original=false;draw();controls();pairs(p.colour);
+  say('A lovely choice. Drag and resize it until it sits well. This is a rough preview, not the true fit.');
+}
+function card(p){const b=el('button'),i=el('img');i.src=p.img;i.alt='';b.append(i,`${p.name} ${p.price?'₹'+p.price:''}`);b.onclick=()=>wear(p);return b}
+function cats(){$('cat').replaceChildren(...[...new Set(items.filter(p=>p.g===gender).map(p=>p.cat))].map(n=>el('option',n)));list()}
+function list(){
+  const cat=$('cat').value,mine=items.filter(p=>p.g===gender),found=mine.filter(p=>p.cat===cat);
+  $('list').replaceChildren(...(found.length?found.map(card):[el('p','No designs yet. Store staff can add them in admin.')]));
+  const b=mine.filter(p=>/blouse/i.test(p.cat));$('blouseBox').hidden=!/saree/i.test(cat)||!b.length;$('blouses').replaceChildren(...b.map(card));
+}
+function pairs(name=''){ // colour-wheel rules
+  const hues={red:0,maroon:345,orange:28,yellow:50,gold:45,green:130,teal:175,blue:220,navy:230,purple:275,pink:330};
+  const h=hues[Object.keys(hues).find(k=>name.toLowerCase().includes(k))];
+  $('tips').hidden=h===undefined;if(h===undefined)return;
+  $('dots').replaceChildren(...[30,180,210].map(d=>{const s=el('span');s.className='dot';s.style.background=`hsl(${(h+d)%360} 60% 45%)`;return s}));
+}
+function stopCam(){stream?.getTracks().forEach(t=>t.stop());stream=null;$('cam').hidden=true;$('view').hidden=false;$('shoot').textContent='Take a photo'}
+function setPhoto(src,w,h){
+  photo=canvasFrom(src,w,h,1800);layers={};active=null;original=false;draw();controls();say('Photo ready. Pick a design.');
+  clearTimeout(timer);timer=setTimeout(()=>location.reload(),3600000);
+}
+$('start').onclick=()=>{$('welcome').hidden=true;$('room').hidden=false;cats()};
+$('shoot').onclick=async()=>{
+  const v=$('cam');
+  if(stream){if(v.videoWidth){setPhoto(v,v.videoWidth,v.videoHeight);stopCam()}return}
+  try{stream=await navigator.mediaDevices.getUserMedia({video:{width:{ideal:1440},height:{ideal:2560}}})}catch{return say('The camera is not available. Upload a photo instead.')}
+  v.srcObject=stream;v.hidden=false;$('view').hidden=true;$('shoot').textContent='Capture';say('Stand so that your whole body is visible.');
+};
+$('up').onclick=()=>$('file').click();
+$('file').onchange=async e=>{try{const i=await createImageBitmap(e.target.files[0]);stopCam();setPhoto(i,i.width,i.height)}catch{say('That file could not be opened. Try a JPEG or PNG.')}e.target.value=''};
+$('view').onpointerdown=e=>{drag=[e.clientX,e.clientY];$('view').setPointerCapture(e.pointerId)};
+$('view').onpointerup=()=>drag=null;
+$('view').onpointermove=e=>{
+  const l=layers[active];if(!drag||!l)return;
+  const c=$('view'),k=Math.min(c.clientWidth/c.width,c.clientHeight/c.height);
+  l.x+=(e.clientX-drag[0])/k/c.width;l.y+=(e.clientY-drag[1])/k/c.height;drag=[e.clientX,e.clientY];draw();
+};
+for(const d of ['w','h'])$(d).oninput=e=>{layers[active][d]=e.target.value/100;draw()};
+$('remove').onclick=()=>{delete layers[active];active=Object.keys(layers)[0];draw();controls()};
+$('before').onclick=()=>{original=!original;$('before').textContent=original?'Show outfit':'Show original';draw()};
+$('reset').onclick=()=>{layers={};active=null;original=false;draw();controls()};
+$('quit').onclick=()=>location.reload();
+$('cat').onchange=list;
+$('gender').onclick=e=>{const g=e.target.dataset.g;if(!g)return;gender=g;[...e.currentTarget.children].forEach(b=>b.setAttribute('aria-pressed',b===e.target));cats()};
+for(const n of ['pointerdown','pointermove','keydown','scroll','input'])addEventListener(n,()=>last=Date.now(),true);
+setInterval(()=>{if(!$('room').hidden&&Date.now()-last>180000)location.reload()},5000);
+
+/* admin: a screen lock for this device, not server security */
+let cred,tries=0;
+async function hash(pw,salt){const k=await crypto.subtle.importKey('raw',new TextEncoder().encode(pw),'PBKDF2',false,['deriveBits']);return new Uint8Array(await crypto.subtle.deriveBits({name:'PBKDF2',hash:'SHA-256',salt,iterations:310000},k,256)).join()}
+$('toAdmin').onclick=async()=>{cred=await store('admin');$('welcome').hidden=true;$('admin').hidden=false;if(!cred){$('pw').placeholder='Create a password (10+ characters)';$('enter').textContent='Create password'}};
+$('login').onsubmit=async e=>{
+  e.preventDefault();const pw=$('pw').value;
+  if(!cred){if(pw.length<10)return $('msg').textContent='Use at least 10 characters.';const salt=crypto.getRandomValues(new Uint8Array(16));await store('admin',{salt,hash:await hash(pw,salt)})}
+  else{if(tries>=5)return $('msg').textContent='Too many attempts. Close admin and try later.';if(await hash(pw,cred.salt)!==cred.hash){tries++;return $('msg').textContent='Wrong password.'}}
+  $('login').hidden=true;$('dash').hidden=false;$('msg').textContent='';rows();
+};
+$('cats').replaceChildren(...CATS.map(n=>el('option',n)));
+function rows(){
+  $('count').textContent=`${items.length} products`;
+  $('rows').replaceChildren(...items.map(p=>{const d=el('div',`${p.name}, ${p.cat} `),b=el('button','Delete');b.onclick=async()=>{if(confirm('Delete '+p.name+'?')){items=items.filter(q=>q!==p);await store('items',items);rows()}};d.append(b);return d}));
+}
+function cutout(c){ // clear near-white pixels connected to the edge, then trim
+  const x=c.getContext('2d'),{width:w,height:h}=c,d=x.getImageData(0,0,w,h),a=d.data,todo=[];
+  for(let i=0;i<w;i++)todo.push(i,(h-1)*w+i);for(let j=0;j<h;j++)todo.push(j*w,j*w+w-1);
+  while(todo.length){const p=todo.pop(),i=p*4;if(!a[i+3]||Math.min(a[i],a[i+1],a[i+2])<232)continue;a[i+3]=0;
+    if(p%w)todo.push(p-1);if(p%w<w-1)todo.push(p+1);if(p>=w)todo.push(p-w);if(p<w*(h-1))todo.push(p+w)}
+  x.putImageData(d,0,0);
+  let l=w,r=0,t=h,b=0;for(let p=0;p<w*h;p++)if(a[p*4+3]){const i=p%w,j=p/w|0;l=Math.min(l,i);r=Math.max(r,i);t=Math.min(t,j);b=Math.max(b,j)}
+  if(r<=l||b<=t)return c;const o=el('canvas');o.width=r-l+1;o.height=b-t+1;o.getContext('2d').drawImage(c,-l,-t);return o;
+}
+$('add').onsubmit=async e=>{
+  e.preventDefault();const f=e.target,v=Object.fromEntries(new FormData(f));
+  try{const i=await createImageBitmap(v.photo);let c=canvasFrom(i,i.width,i.height,900);if(v.cut)c=cutout(c);
+    items.unshift({name:v.name,g:v.g,cat:v.cat,colour:v.colour,price:v.price,img:c.toDataURL('image/png')});
+    await store('items',items);f.reset();rows();$('msg').textContent='Product added.'}
+  catch{$('msg').textContent='Could not add that photo. Try a JPEG or PNG.'}
+};
+$('save').onclick=()=>{const a=el('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(items)]));a.download='catalogue.json';a.click()};
+$('load').onchange=async e=>{try{const d=JSON.parse(await e.target.files[0].text());if(!Array.isArray(d))throw 0;items=d;await store('items',items);rows()}catch{$('msg').textContent='That is not a catalogue file.'}};
+store('items').then(v=>items=v||[]);
+</script></html>
