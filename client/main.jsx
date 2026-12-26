@@ -23,7 +23,51 @@ function Clothes({ items, onDelete }) {
     </figure>))}</div>;
 }
 
+function Camera({ onPhoto, onClose }) {
+  const video = useRef(null);
+  const [ready, setReady] = useState(false);
+  const [count, setCount] = useState(0);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    let stream, closed = false;
+    const stop = () => stream?.getTracks().forEach(t => t.stop());
+    (async () => {
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 960 } } });
+        if (closed) stop(); else video.current.srcObject = stream;
+      } catch { setError('Camera not available. Allow camera access, or upload a photo instead.'); }
+    })();
+    return () => { closed = true; stop(); }; // the camera never stays on
+  }, []);
+
+  useEffect(() => {
+    if (!count) return;
+    const timer = setTimeout(() => {
+      setCount(count - 1);
+      if (count > 1) return;
+      const v = video.current, canvas = document.createElement('canvas');
+      canvas.width = v.videoWidth; canvas.height = v.videoHeight;
+      canvas.getContext('2d').drawImage(v, 0, 0);
+      canvas.toBlob(blob => blob && onPhoto(blob), 'image/jpeg', 0.9);
+    }, 1000);
+    return () => clearTimeout(timer);
+  }, [count]);
+
+  return <>
+    <div className="mirror">
+      {error ? <span>{error}</span> : <video ref={video} autoPlay playsInline muted onLoadedMetadata={() => setReady(true)} />}
+      {count > 0 && <strong className="count">{count}</strong>}
+    </div>
+    <div>
+      {!error && <button className="primary" disabled={!ready || count > 0} onClick={() => setCount(3)}>Capture photo</button>}
+      <button onClick={onClose}>Close camera</button>
+    </div>
+  </>;
+}
+
 function Kiosk() {
+  const [camera, setCamera] = useState(false);
   const [sid, setSid] = useState(null);
   const [photo, setPhoto] = useState(null);
   const [message, setMessage] = useState('');
@@ -32,6 +76,7 @@ function Kiosk() {
 
   const reset = (why = '') => {
     current.current = null;
+    setCamera(false);
     setSid(null); setPhoto(null); setMessage(why && `Session ended: ${why}`);
   };
   useEffect(() => () => { if (photo) URL.revokeObjectURL(photo); }, [photo]);
@@ -66,10 +111,8 @@ function Kiosk() {
     current.current = (await res.json()).sid;
     setSid(current.current); setMessage(''); loadItems();
   };
-  const upload = async e => {
-    const f = e.target.files[0];
-    e.target.value = '';
-    if (!f) return;
+  const send = async f => {
+    setCamera(false);
     const sent = await call(sid, '/session/photo', { method: 'PUT', body: f, headers: { 'Content-Type': f.type } });
     if (!sent) return;
     if (!sent.ok) return setMessage((await sent.json()).error);
@@ -77,6 +120,11 @@ function Kiosk() {
     if (!res?.ok) return;
     const blob = await res.blob();
     if (current.current === sid) { setPhoto(URL.createObjectURL(blob)); setMessage(''); }
+  };
+  const upload = e => {
+    const f = e.target.files[0];
+    e.target.value = '';
+    if (f) send(f);
   };
   const end = async reason => { await call(sid, `/session?reason=${reason}`, { method: 'DELETE' }); reset(reason); };
 
@@ -89,12 +137,23 @@ function Kiosk() {
     </main>);
   return (
     <main>
-      <h1>Kalika Technologies</h1>
-      <div className="mirror">{photo ? <img src={photo} alt="Your photo" /> : <span>Add your photo</span>}</div>
-      <label className="file">Choose photo<input type="file" accept="image/jpeg,image/png,image/webp" onChange={upload} /></label>
-      <p role="status">{message}</p>
-      <button onClick={() => end('end_button')}>End Session</button>
-      <button className="primary" onClick={() => end('finish_exit')}>Finish &amp; Exit</button>
+      <header>
+        <h1>Kalika Technologies</h1>
+        <div>
+          <button onClick={() => end('end_button')}>End Session</button>
+          <button className="primary" onClick={() => end('finish_exit')}>Finish &amp; Exit</button>
+        </div>
+      </header>
+      <section className="stage">
+        {camera ? <Camera onPhoto={send} onClose={() => setCamera(false)} /> : <>
+          <div className="mirror">{photo ? <img src={photo} alt="Your photo" /> : <span>Take or upload your photo</span>}</div>
+          <div>
+            <button className="primary" onClick={() => setCamera(true)}>Take a photo</button>
+            <label className="file">Upload a photo<input type="file" accept="image/jpeg,image/png,image/webp" onChange={upload} /></label>
+          </div>
+        </>}
+        <p role="status">{message}</p>
+      </section>
       <h2>Collection</h2><Clothes items={items} />
     </main>);
 }
